@@ -1,1 +1,1 @@
-cp qrscan.sh ~/.local/bin/qrscan && chmod +x ~/.local/bin/qrscan././qr  
+cp qrscan.sh ~/.local/bin/qrscan && chmod +x ~/.local/bin/qrscan
