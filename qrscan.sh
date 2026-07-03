@@ -2,13 +2,15 @@
 #
 # qrscan.sh - Select a screen region, decode any QR code in it, copy result to clipboard.
 #
-# Requires (install what's relevant to your session type):
-#   Wayland: grim slurp zbar-tools wl-clipboard libnotify-bin
-#   X11:     maim slop zbar-tools xclip libnotify-bin
+# Requires (install what's relevant to your setup):
+#   GNOME (Wayland or X11): gnome-screenshot zbar-tools wl-clipboard (or xclip) libnotify-bin
+#   Sway/other wlroots compositor: grim slurp zbar-tools wl-clipboard libnotify-bin
+#   Other X11 (non-GNOME): maim slop zbar-tools xclip libnotify-bin
 #
 # Debian/Ubuntu install commands:
-#   Wayland: sudo apt install grim slurp zbar-tools wl-clipboard libnotify-bin
-#   X11:     sudo apt install maim slop zbar-tools xclip libnotify-bin
+#   GNOME:  sudo apt install gnome-screenshot zbar-tools wl-clipboard libnotify-bin
+#   Sway:   sudo apt install grim slurp zbar-tools wl-clipboard libnotify-bin
+#   Other:  sudo apt install maim slop zbar-tools xclip libnotify-bin
 
 set -euo pipefail
 
@@ -26,8 +28,18 @@ notify() {
 
 # --- 1. Capture the selected region ---
 SESSION_TYPE="${XDG_SESSION_TYPE:-}"
+DESKTOP="${XDG_CURRENT_DESKTOP:-}"
 
-if [ "$SESSION_TYPE" = "wayland" ]; then
+if echo "$DESKTOP" | grep -qi "gnome"; then
+    # GNOME's Mutter compositor doesn't support the wlr-layer-shell protocol
+    # that grim/slurp depend on, so use GNOME's own screenshot tool instead.
+    command -v gnome-screenshot &>/dev/null || {
+        notify "Missing gnome-screenshot. Install: sudo apt install gnome-screenshot"
+        exit 1
+    }
+    gnome-screenshot -a -f "$TMP_IMG" || { notify "Selection cancelled."; exit 1; }
+    [ -s "$TMP_IMG" ] || { notify "Selection cancelled."; exit 1; }
+elif [ "$SESSION_TYPE" = "wayland" ]; then
     command -v grim &>/dev/null && command -v slurp &>/dev/null || {
         notify "Missing grim/slurp. Install: sudo apt install grim slurp"
         exit 1
