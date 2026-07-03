@@ -3,12 +3,12 @@
 # qrscan.sh - Select a screen region, decode any QR code in it, copy result to clipboard.
 #
 # Requires (install what's relevant to your setup):
-#   GNOME (Wayland or X11): libglib2.0-bin (gdbus) zbar-tools wl-clipboard (or xclip) libnotify-bin
+#   GNOME (Wayland or X11): python3-gi (usually preinstalled) zbar-tools wl-clipboard (or xclip) libnotify-bin
 #   Sway/other wlroots compositor: grim slurp zbar-tools wl-clipboard libnotify-bin
 #   Other X11 (non-GNOME): maim slop zbar-tools xclip libnotify-bin
 #
 # Debian/Ubuntu install commands:
-#   GNOME:  sudo apt install libglib2.0-bin zbar-tools wl-clipboard libnotify-bin
+#   GNOME:  sudo apt install python3-gi zbar-tools wl-clipboard libnotify-bin
 #   Sway:   sudo apt install grim slurp zbar-tools wl-clipboard libnotify-bin
 #   Other:  sudo apt install maim slop zbar-tools xclip libnotify-bin
 
@@ -31,39 +31,91 @@ SESSION_TYPE="${XDG_SESSION_TYPE:-}"
 DESKTOP="${XDG_CURRENT_DESKTOP:-}"
 
 if echo "$DESKTOP" | grep -qi "gnome"; then
-    # GNOME's Mutter compositor doesn't support the wlr-layer-shell protocol
-    # that grim/slurp depend on. Talk to GNOME Shell's own Screenshot D-Bus
-    # interface directly via gdbus, this avoids depending on the gnome-screenshot
-    # binary, which can break under snap library path conflicts.
-    command -v gdbus &>/dev/null || {
-        notify "Missing gdbus. Install: sudo apt install libglib2.0-bin"
+    # GNOME's Mutter compositor doesn't support the wlr protocols that
+    # grim/slurp depend on, and since GNOME 41 the shell's private
+    # org.gnome.Shell.Screenshot D-Bus API rejects non-allowlisted callers
+    # with AccessDenied. The sanctioned route is the XDG desktop portal,
+    # whose async Response signal must arrive on the same bus connection
+    # that made the request - impossible with one-shot gdbus calls, hence
+    # the python3/Gio helper. Prefer /usr/bin/python3: the distro python
+    # ships python3-gi, while a python3 earlier in PATH may not.
+    PYTHON=""
+    for cand in /usr/bin/python3 python3; do
+        if command -v "$cand" &>/dev/null && "$cand" -c 'import gi' 2>/dev/null; then
+            PYTHON="$cand"
+            break
+        fi
+    done
+    [ -n "$PYTHON" ] || {
+        notify "Missing python3-gi. Install: sudo apt install python3-gi"
         exit 1
     }
 
-    SELECT_RAW="$(gdbus call --session \
-        --dest org.gnome.Shell.Screenshot \
-        --object-path /org/gnome/Shell/Screenshot \
-        --method org.gnome.Shell.Screenshot.SelectArea 2>/dev/null)" \
-        || { notify "Selection cancelled."; exit 1; }
+    PORTAL_FILE="$("$PYTHON" - <<'PYEOF'
+import sys
+import gi
+from gi.repository import Gio, GLib
 
-    # SELECT_RAW looks like: (645, 213, 400, 300)
-    SELECT_RAW="${SELECT_RAW//[()]/}"
-    IFS=',' read -r X Y W H <<< "$SELECT_RAW"
-    X="${X// /}"; Y="${Y// /}"; W="${W// /}"; H="${H// /}"
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+sender = bus.get_unique_name()[1:].replace(".", "_")
+token = "qrscan%u" % GLib.random_int_range(1, 2**31 - 1)
+req_path = "/org/freedesktop/portal/desktop/request/%s/%s" % (sender, token)
 
-    if [ -z "$W" ] || [ "$W" = "0" ]; then
-        notify "Selection cancelled or empty."
-        exit 1
-    fi
+loop = GLib.MainLoop()
+out = {}
 
-    gdbus call --session \
-        --dest org.gnome.Shell.Screenshot \
-        --object-path /org/gnome/Shell/Screenshot \
-        --method org.gnome.Shell.Screenshot.ScreenshotArea \
-        "$X" "$Y" "$W" "$H" false "$TMP_IMG" >/dev/null \
-        || { notify "Screenshot capture failed."; exit 1; }
+def on_response(_bus, _sender, _path, _iface, _signal, params):
+    out["code"] = params[0]
+    out["results"] = params[1]
+    loop.quit()
 
-    [ -s "$TMP_IMG" ] || { notify "Selection cancelled."; exit 1; }
+def subscribe(path):
+    bus.signal_subscribe(
+        "org.freedesktop.portal.Desktop",
+        "org.freedesktop.portal.Request",
+        "Response",
+        path,
+        None,
+        Gio.DBusSignalFlags.NONE,
+        on_response,
+    )
+
+subscribe(req_path)
+
+reply = bus.call_sync(
+    "org.freedesktop.portal.Desktop",
+    "/org/freedesktop/portal/desktop",
+    "org.freedesktop.portal.Screenshot",
+    "Screenshot",
+    GLib.Variant("(sa{sv})", ("", {
+        "handle_token": GLib.Variant("s", token),
+        "interactive": GLib.Variant("b", True),
+    })),
+    GLib.VariantType("(o)"),
+    Gio.DBusCallFlags.NONE,
+    -1,
+    None,
+)
+
+# Older portals may return a handle that differs from the predicted path.
+if reply[0] != req_path:
+    subscribe(reply[0])
+
+GLib.timeout_add_seconds(120, loop.quit)
+loop.run()
+
+if out.get("code") != 0 or "uri" not in out.get("results", {}):
+    sys.exit(1)
+
+path = Gio.File.new_for_uri(out["results"]["uri"]).get_path()
+if not path:
+    sys.exit(1)
+print(path)
+PYEOF
+)" || { notify "Selection cancelled."; exit 1; }
+
+    mv -f "$PORTAL_FILE" "$TMP_IMG"
+    [ -s "$TMP_IMG" ] || { notify "Screenshot capture failed."; exit 1; }
 elif [ "$SESSION_TYPE" = "wayland" ]; then
     command -v grim &>/dev/null && command -v slurp &>/dev/null || {
         notify "Missing grim/slurp. Install: sudo apt install grim slurp"
