@@ -3,12 +3,12 @@
 # qrscan.sh - Select a screen region, decode any QR code in it, copy result to clipboard.
 #
 # Requires (install what's relevant to your setup):
-#   GNOME (Wayland or X11): gnome-screenshot zbar-tools wl-clipboard (or xclip) libnotify-bin
+#   GNOME (Wayland or X11): libglib2.0-bin (gdbus) zbar-tools wl-clipboard (or xclip) libnotify-bin
 #   Sway/other wlroots compositor: grim slurp zbar-tools wl-clipboard libnotify-bin
 #   Other X11 (non-GNOME): maim slop zbar-tools xclip libnotify-bin
 #
 # Debian/Ubuntu install commands:
-#   GNOME:  sudo apt install gnome-screenshot zbar-tools wl-clipboard libnotify-bin
+#   GNOME:  sudo apt install libglib2.0-bin zbar-tools wl-clipboard libnotify-bin
 #   Sway:   sudo apt install grim slurp zbar-tools wl-clipboard libnotify-bin
 #   Other:  sudo apt install maim slop zbar-tools xclip libnotify-bin
 
@@ -32,12 +32,37 @@ DESKTOP="${XDG_CURRENT_DESKTOP:-}"
 
 if echo "$DESKTOP" | grep -qi "gnome"; then
     # GNOME's Mutter compositor doesn't support the wlr-layer-shell protocol
-    # that grim/slurp depend on, so use GNOME's own screenshot tool instead.
-    command -v gnome-screenshot &>/dev/null || {
-        notify "Missing gnome-screenshot. Install: sudo apt install gnome-screenshot"
+    # that grim/slurp depend on. Talk to GNOME Shell's own Screenshot D-Bus
+    # interface directly via gdbus, this avoids depending on the gnome-screenshot
+    # binary, which can break under snap library path conflicts.
+    command -v gdbus &>/dev/null || {
+        notify "Missing gdbus. Install: sudo apt install libglib2.0-bin"
         exit 1
     }
-    gnome-screenshot -a -f "$TMP_IMG" || { notify "Selection cancelled."; exit 1; }
+
+    SELECT_RAW="$(gdbus call --session \
+        --dest org.gnome.Shell.Screenshot \
+        --object-path /org/gnome/Shell/Screenshot \
+        --method org.gnome.Shell.Screenshot.SelectArea 2>/dev/null)" \
+        || { notify "Selection cancelled."; exit 1; }
+
+    # SELECT_RAW looks like: (645, 213, 400, 300)
+    SELECT_RAW="${SELECT_RAW//[()]/}"
+    IFS=',' read -r X Y W H <<< "$SELECT_RAW"
+    X="${X// /}"; Y="${Y// /}"; W="${W// /}"; H="${H// /}"
+
+    if [ -z "$W" ] || [ "$W" = "0" ]; then
+        notify "Selection cancelled or empty."
+        exit 1
+    fi
+
+    gdbus call --session \
+        --dest org.gnome.Shell.Screenshot \
+        --object-path /org/gnome/Shell/Screenshot \
+        --method org.gnome.Shell.Screenshot.ScreenshotArea \
+        "$X" "$Y" "$W" "$H" false "$TMP_IMG" >/dev/null \
+        || { notify "Screenshot capture failed."; exit 1; }
+
     [ -s "$TMP_IMG" ] || { notify "Selection cancelled."; exit 1; }
 elif [ "$SESSION_TYPE" = "wayland" ]; then
     command -v grim &>/dev/null && command -v slurp &>/dev/null || {
