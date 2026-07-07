@@ -13,7 +13,7 @@ Select a region of your screen, decode any QR code in it, and copy the result to
 qrscan
    │
    ├─ 1. Capture: you drag-select a region of the screen
-   ├─ 2. Decode:  zbarimg reads any QR code in that region
+   ├─ 2. Decode:  zbarimg reads any QR code in that region (ZXingReader as fallback)
    ├─ 3. Copy:    the decoded text goes to your clipboard
    └─ 4. Notify:  a notification shows the result (opens it if it's a URL)
 ```
@@ -28,6 +28,8 @@ Screen capture is backend-specific and auto-detected at runtime:
 
 GNOME's Mutter compositor doesn't implement the wlr-layer-shell protocol that `grim`/`slurp` need, and GNOME Shell's private screenshot D-Bus API has rejected non-allowlisted callers since GNOME 41. The portal is the only route GNOME still permits for third-party screenshot requests, so that's what this script uses there.
 
+Decoding uses [`zbarimg`](https://github.com/mchehab/zbar) first. If it finds nothing, and [`ZXingReader`](https://github.com/zxing-cpp/zxing-cpp) is installed, that's tried as a fallback — `zbar`'s binarizer can fail on QR codes that aren't plain black-on-white (colored, branded, or logo-embedded codes), while ZXing's is more tolerant of those.
+
 ## Requirements
 
 Install whichever set matches your setup:
@@ -39,6 +41,12 @@ Install whichever set matches your setup:
 | Other X11 | `sudo apt install maim slop zbar-tools xclip libnotify-bin` |
 
 `python3-gi` ships preinstalled on most GNOME desktops. `libnotify-bin` is optional — without it, results print to stdout instead of a desktop notification.
+
+Optional, for better decoding of colored/branded QR codes:
+
+```bash
+sudo apt install zxing-cpp-tools
+```
 
 ## Install
 

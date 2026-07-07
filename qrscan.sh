@@ -7,10 +7,15 @@
 #   Sway/other wlroots compositor: grim slurp zbar-tools wl-clipboard libnotify-bin
 #   Other X11 (non-GNOME): maim slop zbar-tools xclip libnotify-bin
 #
+# Optional: zxing-cpp-tools (ZXingReader). zbar's binarizer sometimes fails on
+# colored/branded QR codes that aren't plain black-on-white; ZXing's is more
+# tolerant and is used as a fallback when zbarimg finds nothing.
+#
 # Debian/Ubuntu install commands:
-#   GNOME:  sudo apt install python3-gi zbar-tools wl-clipboard libnotify-bin
-#   Sway:   sudo apt install grim slurp zbar-tools wl-clipboard libnotify-bin
-#   Other:  sudo apt install maim slop zbar-tools xclip libnotify-bin
+#   GNOME:    sudo apt install python3-gi zbar-tools wl-clipboard libnotify-bin
+#   Sway:     sudo apt install grim slurp zbar-tools wl-clipboard libnotify-bin
+#   Other:    sudo apt install maim slop zbar-tools xclip libnotify-bin
+#   Optional: sudo apt install zxing-cpp-tools
 
 set -euo pipefail
 
@@ -137,6 +142,13 @@ command -v zbarimg &>/dev/null || {
 }
 
 RESULT="$(zbarimg --quiet --raw "$TMP_IMG" 2>/dev/null || true)"
+
+if [ -z "$RESULT" ] && command -v ZXingReader &>/dev/null; then
+    ZXING_LINE="$(ZXingReader -1 "$TMP_IMG" 2>/dev/null || true)"
+    if [[ "$ZXING_LINE" =~ \"(.*)\"$ ]]; then
+        RESULT="${BASH_REMATCH[1]}"
+    fi
+fi
 
 if [ -z "$RESULT" ]; then
     notify "No QR code found in the selected area."
